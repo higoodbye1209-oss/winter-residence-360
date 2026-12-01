@@ -8,26 +8,28 @@ const lights = new Map(all('.light-btn').map(b=>[b.dataset.light,true]));
 const opened = new Set();
 const lightNames = {ivory:'白金圣诞树',ruby:'酒红圣诞树',hearth:'壁炉',canopy:'星幕灯',reading:'阅读灯'};
 const contents = ['玻璃雪景球','金色星星挂饰','小熊玩偶'];
-// Positions are in pixels of the photographic front plane, with feet on the floor.
+const giftContents = [0,1,2,2,1,0];
+const asset = filename => filename+'?rev=3';
+// Routes follow the photographed floor between the furniture. The first point is where the pet sits.
 const settings = {
   salon:{
     image:'salon.webp', lights:{ivory:[230,328],ruby:[1138,389],hearth:[538,529],canopy:[883,136],reading:[1578,466]},
-    gifts:[[0,0,161,701,67],[1,1,236,710,84],[2,0,323,698,72],[3,2,1078,571,46],[4,1,1134,584,60],[5,2,1193,577,55]],
-    dog:[545,1065,837], fire:[542,545]
+    walk:[[727,895],[694,864],[652,839],[610,821],[578,806],[553,788],[535,766],[519,743],[508,718],[533,700],[594,680],[650,665],[711,644]], fire:[542,545]
   },
   ivory:{
     image:'ivory-room.webp', lights:{ivory:[1310,300],hearth:[393,572],canopy:[824,84]},
-    gifts:[[0,0,1179,696,80],[1,1,1294,719,109],[2,0,1400,705,96]],
-    dog:[1140,1515,833], fire:[393,584]
+    walk:[[1083,903],[1151,878],[1220,855],[1288,831],[1357,809],[1430,789],[1492,773],[1550,753]], fire:[392,584]
   }
 };
 let node='salon', yaw=0, pitch=0, focal=650, viewW=1, viewH=1, zoom=1;
-let cameraMove=null, gesture=null, petState='run', petStart=0, petFrom=0, petX=0, petY=0;
+let cameraMove=null, gesture=null, petState='run', petStart=0, petX=0, petY=0;
+let route=[], routeLength=0, traveled=0, stride=0, towardEnd=1, petContext;
+const atlas=new Image();atlas.src=asset('pomeranian.webp');
 let effectCanvas, effectContext, windowClip, snow=1, clock=0, last=0, frame=0, noticeTimeout;
-let objects=[], currentGifts=[], petButton, dogArt;
+let objects=[], currentGifts=[], petButton;
 const rearCanvases=[];
 function el(tag,cls,parent){const item=document.createElement(tag);if(cls)item.className=cls;if(parent)parent.append(item);return item;}
-function picture(src,cls,parent){const im=el('img',cls,parent);im.alt='';im.draggable=false;im.src=src;return im;}
+function picture(src,cls,parent){const im=el('img',cls,parent);im.alt='';im.draggable=false;im.src=asset(src);return im;}
 function announce(text){const m=$('#message');m.textContent=text;m.classList.add('on');$('.scene-hint').classList.add('quiet');clearTimeout(noticeTimeout);noticeTimeout=setTimeout(()=>m.classList.remove('on'),2350);}
 const wrap=a=>((a+180)%360+360)%360-180;
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
@@ -58,7 +60,7 @@ function paintCamera(){
 }
 function resize(){
   viewW=scene.clientWidth;viewH=scene.clientHeight;
-  focal=(viewW/viewH<1.45?viewH*.86:Math.min(viewW*.505,viewH*.99))*zoom;
+  focal=Math.max(viewH*radius/imageHeight,viewW*.5)*zoom;
   scene.style.setProperty('--f',focal+'px');paintCamera();
 }
 function turn(toYaw,toPitch=0){
@@ -116,7 +118,15 @@ function setLight(key,fromControl=false){
 }
 function mount(next){
   node=next;const view=settings[next];plane.replaceChildren();layer.replaceChildren();objects=[];currentGifts=[];
-  $('#front').style.backgroundImage='url('+next+'-surround.webp)';
+  $('#front').style.backgroundImage='url('+asset(next+'-surround.webp')+')';
+  const upper=$('#upper-plate');upper.src=asset(next+'-upper-lights.webp');upper.classList.toggle('off',!lights.get('canopy'));
+  for(const p of rearCanvases){
+    const source=(next==='ivory'&&p.name!=='gallery'?'ivory-':'')+p.name;
+    p.panel.style.backgroundImage='url('+asset(source+'.webp')+')';
+    if(p.dim){p.dim.src=asset(source+'-lights.webp');p.dim.classList.toggle('off',!lights.get('canopy'));}
+    if(p.ctx)p.points=rearStars[source];
+    if(p.flurry)p.flurry.style.maskImage='url('+asset(source+'-snow.webp')+')';
+  }
   picture(view.image,'room-photo',plane);
   for(const [key,rect] of Object.entries(lightLayers[next])){
     const im=picture(next+'-'+key+'.webp','local-layer',plane);im.dataset.emitter=key;
@@ -128,22 +138,28 @@ function mount(next){
     const o=target('hotspot',lightNames[key],x,y,0,0,()=>setLight(key));o.btn.dataset.light=key;o.btn.setAttribute('aria-pressed',lights.get(key));
     o.btn.innerHTML='<svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><span>'+lightNames[key]+'</span>';
   }
-  for(const [id,variant,x,y,w] of view.gifts){
-    const h=w*208/220,sprite=el('div','present',plane);
-    Object.assign(sprite.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});sprite.style.setProperty('--sprite-x',variant*50+'%');el('i','',sprite);el('b','',sprite);
-    const o=target('gift-hit','打开礼盒',x,y,w,h,()=>{
+  for(const [id,l,t,r,b,x,y,w,h] of giftViews[next]){
+    const variant=giftContents[id],sprite=picture(next+'-gift-'+id+'.webp','gift-exposure',plane);
+    Object.assign(sprite.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+    const o=target('gift-hit','打开礼盒',(l+r)/2,b,r-l,b-t,()=>{
       if(opened.has(id)){opened.delete(id);announce('礼盒已合上');}
       else{opened.add(id);announce('拆到了'+contents[variant]+'！');}
       refreshPresents();
     });
     o.btn.dataset.gift=id;currentGifts.push({id,variant,sprite,button:o.btn});
   }
-  const d=target('pet-hit','呼唤小博美',0,0,125,100,interactPet);d.pet=true;petButton=d;dogArt=el('i','dog-art',d.btn);
-  petState='run';petStart=clock;tickDog();refreshPresents();paintCamera();
+  const petCanvas=el('canvas','pet-plane',plane);petCanvas.width=size;petCanvas.height=imageHeight;petContext=petCanvas.getContext('2d');
+  petButton=target('pet-hit','呼唤小博美',0,0,80,65,interactPet);petButton.pet=true;
+  routeLength=0;route=view.walk.map(([x,y],i,points)=>{
+    if(i)routeLength+=Math.hypot(x-points[i-1][0],y-points[i-1][1]);
+    return {x,y,at:routeLength};
+  });
+  traveled=routeLength*.56;towardEnd=1;petState='run';petStart=clock;tickDog(0);refreshPresents();paintCamera();
 }
 function chooseView(view){
   if(view==='gallery'){turn(180,2);return;}
-  if(node!==view)mount(view);turn(0,0);
+  if(node!==view)mount(view);
+  turn(view==='ivory'&&viewW<viewH*1.2?20:0,0);
 }
 all('[data-view]').forEach(b=>b.onclick=()=>chooseView(b.dataset.view));
 all('.light-btn').forEach(b=>b.onclick=()=>setLight(b.dataset.light,true));
@@ -151,40 +167,89 @@ function interactPet(){
   if(petState==='sit'||petState==='love'){
     petState='love';petStart=clock;announce('小博美蹭了蹭你的手');
   }else if(petState!=='approach'){
-    petFrom=petX;petState='approach';petStart=clock;announce('小博美向你跑来了');
-    lookAt((settings[node].dog[0]+settings[node].dog[1])*.5,settings[node].dog[2]-70);
+    petState='approach';towardEnd=-1;petStart=clock;announce('小博美向你跑来了');
+    const angle=Math.atan2(route[0].x-radius,radius)/rad;
+    turn(angle*.72,-9);
   }
   wake();
 }
-$('#call-pet').onclick=()=>{if(Math.abs(yaw)>58)lookAt(petX,petY-70);interactPet();};
-function tickDog(){
-  if(!petButton)return;
-  const [lo,hi,y]=settings[node].dog,mid=(lo+hi)/2,age=clock-petStart;
-  let col=0,row=0,dir=1,w=122;
-  if(petState==='run'){
-    const t=clock*.55,walk=reduced.matches?.55:(1+Math.sin(t))*.5;
-    petX=lo+(hi-lo)*walk;petY=y+10*Math.sin(walk*Math.PI);
-    dir=Math.cos(t)>=0?1:-1;
-    const f=reduced.matches?0:Math.floor(clock*8)%4;col=f%3;row=Math.floor(f/3);
-  }else if(petState==='approach'){
-    const t=reduced.matches?1:clamp(age/1.35,0,1),ease=t*(2-t);
-    petX=petFrom+(mid-petFrom)*ease;petY=y+44*ease;
-    w=122+49*ease;col=1;row=1;
-    if(t>=1){petState='sit';petStart=clock;announce('点小博美，摸摸它');}
-  }else{
-    petX=mid;petY=y+44;w=171;col=2;row=1;
-    if(age>(petState==='love'?2.3:8)){petState='run';petStart=clock;}
+$('#call-pet').onclick=interactPet;
+function foregroundPath(polygons){
+  const path=new Path2D();path.rect(0,0,size,imageHeight);
+  for(const shape of polygons){
+    path.moveTo(...shape[0]);for(const point of shape.slice(1))path.lineTo(...point);path.closePath();
   }
-  dogArt.style.backgroundPosition=(col*50)+'% '+(row*100)+'%';dogArt.style.setProperty('--direction',dir);
-  petButton.x=petX;petButton.y=petY;petButton.width=w;petButton.height=w*190/238;
+  return path;
+}
+const chairOutline=[[0,661],[72,649],[117,653],[152,673],[173,698],[177,735],[212,726],[253,727],[298,741],[377,755],[449,776],[529,799],[582,821],[617,840],[642,856],[657,878],[662,941],[0,941]];
+const tableOutline=[[581,744],[682,716],[684,702],[701,698],[704,674],[714,670],[717,641],[733,638],[733,622],[758,622],[762,638],[785,633],[787,620],[812,620],[817,644],[832,626],[866,602],[866,570],[893,589],[898,532],[918,554],[936,526],[952,543],[958,516],[977,536],[990,521],[992,553],[1012,543],[1023,574],[1060,567],[1056,589],[1078,584],[1082,598],[1101,601],[1106,626],[1126,627],[1129,650],[1208,659],[1245,684],[1245,718],[1006,827],[1004,849],[960,854],[682,818],[682,802],[581,784]];
+const foreground={chair:foregroundPath([chairOutline]),table:foregroundPath([chairOutline,tableOutline])};
+function groundShadow(ctx,x,y,rx,ry,strength){
+  ctx.save();ctx.translate(x,y);ctx.scale(rx,ry);
+  const shade=ctx.createRadialGradient(0,0,0,0,0,1);
+  shade.addColorStop(0,'rgba(65,38,23,'+strength+')');
+  shade.addColorStop(.52,'rgba(61,37,25,'+(strength*.64)+')');shade.addColorStop(1,'rgba(55,30,17,0)');
+  ctx.fillStyle=shade;ctx.fillRect(-1,-1,2,2);ctx.restore();
+}
+let oldDogBounds;
+function tickDog(dt){
+  if(!petButton||!route.length)return;
+  const ctx=petContext;if(!ctx)return;
+  if(oldDogBounds)ctx.clearRect(...oldDogBounds);
+  let moving=petState==='run'||petState==='approach';
+  if(!moving&&clock-petStart>(petState==='love'?3:10)){petState='run';towardEnd=1;moving=true;}
+  let furWidth=clamp((petY-442)*.265,53,125);
+  if(moving){
+    const speed=(petState==='approach'?1.65:1.28)*furWidth;
+    const advance=reduced.matches?(petState==='approach'?traveled:0):dt*speed;
+    traveled=clamp(traveled+towardEnd*advance,0,routeLength);
+    stride+=advance/Math.max(12,furWidth*.22);
+    if(traveled===0&&petState==='approach'){
+      petState='sit';petStart=clock;moving=false;announce('点小博美，摸摸它');
+    }else if(traveled===routeLength)towardEnd=-1;
+    else if(traveled===0)towardEnd=1;
+  }
+  let index=route.findIndex((point,i)=>i>0&&point.at>=traveled);
+  if(index<1)index=route.length-1;
+  const from=route[index-1],to=route[index],t=(traveled-from.at)/(to.at-from.at);
+  petX=from.x+(to.x-from.x)*t;petY=from.y+(to.y-from.y)*t;
+  furWidth=clamp((petY-442)*.265,53,125);
+  const pose=moving?(reduced.matches?1:Math.floor(stride)%4):5;
+  const signing=towardEnd*(to.x-from.x)>=0?1:-1;
+  const facing=moving?signing:1, width=furWidth,height=width*224/272;
+  oldDogBounds=[petX-width*.65-4,petY-height-4,width*1.3+8,height+18];
+  if(atlas.complete&&atlas.naturalWidth){
+    ctx.save();
+    if(node==='salon')ctx.clip(petY<797?foreground.table:foreground.chair,'evenodd');
+    groundShadow(ctx,petX+width*.035,petY+height*.009,width*(moving?.42:.29),height*.06,.42);
+    for(const footX of pawContacts[pose]){
+      groundShadow(ctx,petX+facing*(footX-.5)*width,petY-.7,width*.074,Math.max(1.45,height*.025),.60);
+    }
+    ctx.translate(petX,petY);ctx.scale(facing,1);
+    ctx.drawImage(atlas,pose%3*272,Math.floor(pose/3)*224,272,224,-width/2,-height,width,height);
+    ctx.restore();
+  }
+  petButton.x=petX;petButton.y=petY;petButton.width=width*.85;petButton.height=height*.89;
   petButton.btn.classList.toggle('loved',petState==='love');
-  petButton.btn.setAttribute('aria-label',petState==='sit'||petState==='love'?'摸摸小博美':'呼唤小博美');place(petButton);
+  petButton.btn.setAttribute('aria-label',moving?'呼唤小博美':'摸摸小博美');place(petButton);
 }
-for(const name of ['east','gallery','west']){
-  const panel=$('.face.'+name),im=picture(name+'-lights.webp','rear-lights',panel);im.dataset.emitter='canopy';
-  const c=el('canvas','rear-twinkles',panel);c.width=size;c.height=680;c.style.height='680px';
-  rearCanvases.push({ctx:c.getContext('2d'),points:rearStars[name],angle:{east:90,gallery:180,west:-90}[name]});
+const upperPlate=picture('salon-upper-lights.webp','upper-lights',$('#front'));upperPlate.id='upper-plate';upperPlate.dataset.emitter='canopy';
+for(const name of ['east','gallery','west','ceiling','floor']){
+  const panel=$('.face.'+name);
+  const dim=name==='floor'?null:picture(name+'-lights.webp',name==='ceiling'?'upper-lights whole':'rear-lights',panel);
+  if(dim)dim.dataset.emitter='canopy';
+  const entry={name,panel,dim,angle:{east:90,gallery:180,west:-90}[name]};
+  if(['east','gallery','west'].includes(name)){
+    const c=el('canvas','rear-twinkles',panel);c.width=size;c.height=680;c.style.height='680px';
+    Object.assign(entry,{ctx:c.getContext('2d'),points:rearStars[name]});
+    if(name!=='gallery'){
+      entry.flurry=el('canvas','side-snow',panel);entry.flurry.width=640;entry.flurry.height=640;
+      entry.snowContext=entry.flurry.getContext('2d');
+    }
+  }
+  rearCanvases.push(entry);
 }
+
 const flakes=Array.from({length:780},()=>({x:Math.random()*size,y:Math.random()*imageHeight,d:.5+Math.random(),phase:Math.random()*6.28}));
 let glow=1,fire=1;
 function stars(ctx,points){
@@ -199,11 +264,16 @@ function atmosphere(dt){
   const ctx=effectContext;if(!ctx)return;
   const toward=(v,k)=>v+(Number(lights.get(k))-v)*Math.min(1,dt*1.8);
   glow=toward(glow,'canopy');fire=toward(fire,'hearth');
+  if(snow&&!reduced.matches){
+    for(let i=0;i<(snow===1?300:780);i++){
+      const f=flakes[i];f.y=(f.y+dt*(16+f.d*27)*(snow===2?1.3:1))%imageHeight;
+      f.x=(f.x+dt*(9+Math.sin(clock*.45+f.phase)*7))%size;
+    }
+  }
   if(Math.abs(yaw)<110){
     ctx.clearRect(0,0,size,imageHeight);
     if(snow){ctx.save();ctx.clip(windowClip);
       for(let i=0;i<(snow===1?300:780);i++){const f=flakes[i];
-        if(!reduced.matches){f.y=(f.y+dt*(16+f.d*27)*(snow===2?1.3:1))%imageHeight;f.x=(f.x+dt*(9+Math.sin(clock*.45+f.phase)*7))%size;}
         ctx.fillStyle='rgba(255,253,250,'+(.32+f.d*.29)+')';ctx.beginPath();ctx.ellipse(f.x,f.y,f.d*1.4,f.d*1.8,-.23,0,Math.PI*2);ctx.fill();
       }ctx.restore();
     }
@@ -211,7 +281,20 @@ function atmosphere(dt){
     if(fire>.005&&!reduced.matches){const [x,y]=settings[node].fire,g=ctx.createRadialGradient(x,y,0,x,y,48);
       g.addColorStop(0,'rgba(255,205,96,'+(fire*(.073+.04*Math.sin(clock*8)))+')');g.addColorStop(1,'transparent');ctx.fillStyle=g;ctx.fillRect(x-48,y-48,96,96);}
   }
-  for(const panel of rearCanvases){if(Math.abs(wrap(yaw-panel.angle))>105||!panel.ctx)continue;panel.ctx.clearRect(0,0,size,680);stars(panel.ctx,panel.points);}
+  for(const panel of rearCanvases){
+    if(!panel.ctx||Math.abs(wrap(yaw-panel.angle))>105)continue;
+    panel.ctx.clearRect(0,0,size,680);stars(panel.ctx,panel.points);
+    const s=panel.snowContext;
+    if(s){s.clearRect(0,0,640,640);
+      if(snow){s.fillStyle='rgba(255,250,247,.8)';s.beginPath();
+        for(let i=0;i<(snow===1?300:780);i++){
+          const f=flakes[i],x=f.x/size*640,y=f.y/imageHeight*640,r=f.d*.7;
+          s.moveTo(x+r,y);s.arc(x,y,r,0,Math.PI*2);
+        }
+        s.fill();
+      }
+    }
+  }
 }
 all('[data-snow]').forEach(b=>b.onclick=()=>{snow=Number(b.dataset.snow);all('[data-snow]').forEach(s=>s.setAttribute('aria-pressed',Number(s.dataset.snow)===snow));wake();});
 function wake(){if(!frame&&!document.hidden)frame=requestAnimationFrame(tick);}
@@ -219,7 +302,7 @@ function tick(now){
   frame=0;if(document.hidden)return;
   if(cameraMove){const m=cameraMove,t=clamp((now-m.start)/m.duration,0,1),e=t*t*(3-2*t);
     yaw=m.from+m.delta*e;pitch=m.fromP+(m.toP-m.fromP)*e;paintCamera();if(t===1)cameraMove=null;}
-  if(now-last>=32||!last){const dt=last?Math.min(.08,(now-last)/1000):.033;last=now;clock+=dt;atmosphere(dt);tickDog();}
+  if(now-last>=32||!last){const dt=last?Math.min(.08,(now-last)/1000):.033;last=now;clock+=dt;atmosphere(dt);tickDog(dt);}
   wake();
 }
 scene.addEventListener('pointerdown',e=>{
